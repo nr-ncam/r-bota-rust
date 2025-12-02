@@ -3,17 +3,25 @@ use raylib::consts::KeyboardKey::*;
 
 
 
+//Ye Great block of constants
+
+//Window data
 const SCREEN_W: i32 = 800;
 const SCREEN_H: i32 = 600;
 const WINDOW_TITLE: &str = "R*bota";
 
+//Player constants
 const PLAYER_SPEED_WALK: f32 = 72.0;
 const PLAYER_SPEED_RUN: f32 = 144.0;
 const PLAYER_STAMINA_MAX: f32 = 100.0;
 const PLAYER_STAMINA_DRAIN: f32 = 30.0;
 const PLAYER_STAMINA_REGEN: f32 = 20.0;
 
+//Pickable constants
 const TOTAL_PICKABLES: i32 = 4;
+
+//Level constants
+const TILE_SIZE: i32 = 16;
 
 
 
@@ -87,7 +95,7 @@ impl Player {
 
 impl Drawable for Player {
     fn get_y(&self) -> f32 {
-        self.hitbox.y - 4.0
+        self.hitbox.y + 8.0
     }
 
     fn draw(&self, d: &mut RaylibDrawHandle) {
@@ -140,16 +148,144 @@ impl Drawable for PickableObject {
 
 
 
+//LEVEL DATA THAT ISNT CONSTANTS GOES HERE
+#[derive(Clone, Copy, PartialEq)]
+enum TileType {
+    Empty,
+    Grass,
+    Road,
+    Building
+}
+
+struct Tile {
+    rect: Rectangle,
+    tile_type: TileType,
+    variant: u8
+}
+
+struct Level {
+    tiles: Vec<Tile>,
+    tileset_texture: Texture2D,
+}
+
+impl Level {
+    fn new(
+        rl: &mut RaylibHandle, 
+        thread: &RaylibThread,
+        level_img_path: &str, 
+        tileset_path: &str
+    ) -> Self 
+    {
+        let tileset_texture = rl.load_texture(thread, tileset_path)
+            .expect(&format!("Failed to load tileset: {}", tileset_path));
+
+        let tiles = Self::parse_level_image(level_img_path);
+
+        Level { tiles, tileset_texture }
+    }
+
+    fn parse_level_image(image_path: &str) -> Vec<Tile> {
+        let mut img = Image::load_image(image_path)
+            .expect("Failed to load level image");
+
+        let width = img.width() as usize;
+        let height = img.height() as usize;
+        let mut tiles = Vec::new();
+
+        for y in 0..height {
+            for x in 0..width {
+                //Get the color of a pixel
+                let color = img.get_color(x as i32, y as i32);
+
+                let r = (color.r as f32 * 255.0) as u32;
+                let g = (color.g as f32 * 255.0) as u32;
+                let b = (color.b as f32 * 255.0) as u32;
+
+                let rgb_color = (r << 16) | (g << 8) | b;
+
+                println!("Pixel ({}, {}): color = {:06x}", x, y, rgb_color);
+
+                //COLOR-TO-TILE
+                let (tile_type, variant) = match rgb_color {
+                    0x11feafd1 => (TileType::Grass, 0),
+                    0x29d654ab => (TileType::Road, 0),
+                    _ => (TileType::Empty, 0),
+                };
+
+                if tile_type != TileType::Empty {
+                    tiles.push(Tile {
+                        rect: Rectangle::new(
+                            (x as i32 * TILE_SIZE) as f32,
+                            (y as i32 * TILE_SIZE) as f32,
+                            TILE_SIZE as f32,
+                            TILE_SIZE as f32
+                        ),
+                        tile_type,
+                        variant
+                    });
+                }
+            }
+        }
+
+        println!("Level parser: Loaded {} tiles from image", tiles.len());
+        tiles
+    }
+
+    fn draw(&self, d: &mut RaylibDrawHandle) {
+        for tile in &self.tiles {
+            let src_rect = self.tile_to_source_rect(tile);
+
+            d.draw_texture_pro(
+                &self.tileset_texture,
+                src_rect,
+                tile.rect,
+                Vector2::zero(),
+                0.0,
+                Color::WHITE
+            );
+        }
+    }
+
+    fn tile_to_source_rect(&self, tile: &Tile) -> Rectangle {
+        let (row, col) = match tile.tile_type {
+            TileType::Grass => (1, tile.variant as i32),
+            TileType::Road => (2, tile.variant as i32),
+            TileType::Building => (3, tile.variant as i32),
+            TileType::Empty => {
+                return Rectangle::new(0.0, 0.0, 0.0, 0.0);
+            }
+        };
+
+        Rectangle::new(
+            col as f32 * TILE_SIZE as f32,
+            row as f32 * TILE_SIZE as f32,
+            TILE_SIZE as f32,
+            TILE_SIZE as f32
+        )
+    }
+}
+
+
+
 struct Game {
     player: Player,
-    pickables: Vec<PickableObject>
+    pickables: Vec<PickableObject>,
+    level: Level,
+    camera: Camera2D,
 }
 
 impl Game {
     fn new(rl: &mut RaylibHandle, thread: &RaylibThread) -> Self {
         let mut game = Game {
             player: Player::new(),
-            pickables: Vec::new()
+            pickables: Vec::new(),
+            level: Level::new(rl, thread, "assets/level.png", "assets/tileset.png"),
+            camera: Camera2D {
+                target: Vector2::new(0.0, 0.0),
+                offset: Vector2::new(SCREEN_W as f32 / 2.0, SCREEN_H as f32 / 2.0),
+                rotation: 0.0,
+                zoom: 2.0,
+            }
         };
 
         game.spawn_pickables(rl, thread);
@@ -159,26 +295,40 @@ impl Game {
 
     fn update(&mut self, rl: &RaylibHandle) {
         self.player.update(&rl);
+
+        self.camera.target = Vector2::new(
+            self.player.hitbox.x + self.player.hitbox.width / 2.0,
+            self.player.hitbox.y + self.player.hitbox.height / 2.0
+        );
     }
 
     fn draw(&self, d: &mut RaylibDrawHandle) {
-        let mut draw_list: Vec<&dyn Drawable> = Vec::new();
+        //Drawing in 2d mode
+        {
+            let mut d2d = d.begin_mode2D(&self.camera);
 
-        //Adding all the stuff that needs to be drawn
-        draw_list.push(&self.player);
-        for pickable in &self.pickables {
-            if !pickable.is_collected {
-                draw_list.push(pickable);
+            self.level.draw(&mut d2d);
+
+            let mut draw_list: Vec<&dyn Drawable> = Vec::new();
+
+            //Adding all the stuff that needs to be drawn
+            draw_list.push(&self.player);
+            for pickable in &self.pickables {
+                if !pickable.is_collected {
+                    draw_list.push(pickable);
+                }
+            }
+
+            //Sorting by y..
+            draw_list.sort_by(|a, b| a.get_y().partial_cmp(&b.get_y()).unwrap());
+
+            //Actually drawing
+            for obj in draw_list {
+                obj.draw(&mut d2d);
             }
         }
 
-        //Sorting by y..
-        draw_list.sort_by(|a, b| a.get_y().partial_cmp(&b.get_y()).unwrap());
-
-        //Actually drawing
-        for obj in draw_list {
-            obj.draw(d);
-        }
+        //TODO: Draw UI here
     }
 
     fn spawn_pickables(
