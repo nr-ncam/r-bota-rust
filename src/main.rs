@@ -1,5 +1,6 @@
 use raylib::prelude::*;
 use raylib::consts::KeyboardKey::*;
+use rand::seq::SliceRandom;
 
 
 
@@ -22,6 +23,7 @@ const TOTAL_PICKABLES: i32 = 4;
 
 //Level constants
 const TILE_SIZE: i32 = 16;
+const LEVEL_TIME: f32 = 60.0;
 
 
 
@@ -160,6 +162,7 @@ enum TileType {
     Building
 }
 
+#[derive(PartialEq)]
 struct Tile {
     rect: Rectangle,
     tile_type: TileType,
@@ -315,7 +318,7 @@ impl Game {
                 rotation: 0.0,
                 zoom: 2.0,
             },
-            time_remaining: 120.0,
+            time_remaining: LEVEL_TIME,
             game_state: GameState::Playing,
         }; 
 
@@ -447,16 +450,27 @@ impl Game {
 
         let mut rng = rand::rng();
 
+        let mut used_tiles: Vec<&Tile> = Vec::new();
+        let total_tiles = self.level.tiles.len() as i32;
+
         for i in 0..TOTAL_PICKABLES {
+            let mut selected_tile: &Tile = &self.level.tiles[0];
+            let mut is_road: bool = false;
+            let mut is_used: bool = true;
+
+            while !is_road || is_used {
+                let random_index = rng.random_range(0..total_tiles) as usize;
+                selected_tile = &self.level.tiles[random_index];
+
+                is_road = selected_tile.tile_type == TileType::Road;
+                is_used = used_tiles.contains(&selected_tile);
+            }
+
             self.pickables.push(PickableObject::new(
-                rl, 
-                thread, 
-                Vector2 { 
-                    x: rng.random_range(0.0..(SCREEN_W - 8) as f32),
-                    y: rng.random_range(0.0..(SCREEN_H - 8) as f32)
-                }, 
-                i
+                rl, thread, Vector2::new(selected_tile.rect.x + 4.0, selected_tile.rect.y + 4.0), i
             ));
+
+            println!("Spawning a pickable at ({}, {})", selected_tile.rect.x, selected_tile.rect.y);
         }
 
         println!("Level is ({}, {}) pixels wide and tall", self.level.lv_width, self.level.lv_height);

@@ -1,1 +1,6 @@
-/target
+/target/
+Cargo.lock
+*.exe
+*tar.gz
+*.zip
+dist_*/
