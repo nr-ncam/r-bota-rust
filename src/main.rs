@@ -135,6 +135,9 @@ impl Drawable for PickableObject {
     }
 
     fn draw(&self, d: &mut RaylibDrawHandle) {
+        //Do not draw if collected!1
+        if self.is_collected { return; }
+
         d.draw_texture_pro(
             &self.draw_data.0,
             self.draw_data.1,
@@ -166,6 +169,8 @@ struct Tile {
 struct Level {
     tiles: Vec<Tile>,
     tileset_texture: Texture2D,
+    lv_width: f32,
+    lv_height: f32
 }
 
 impl Level {
@@ -181,7 +186,17 @@ impl Level {
 
         let tiles = Self::parse_level_image(level_img_path);
 
-        Level { tiles, tileset_texture }
+        let mut lv_img = Image::load_image(level_img_path)
+            .expect("Cant load level image to check for size");
+
+        Level { 
+            tiles, 
+            tileset_texture, 
+            lv_width: lv_img.width() as f32 * TILE_SIZE as f32, 
+            lv_height: lv_img.height() as f32 * TILE_SIZE as f32,
+        }
+
+       
     }
 
     fn parse_level_image(image_path: &str) -> Vec<Tile> {
@@ -191,6 +206,8 @@ impl Level {
         let width = img.width() as usize;
         let height = img.height() as usize;
         let mut tiles = Vec::new();
+
+        let mut found_color:Vec<Color> = Vec::new();
 
         for y in 0..height {
             for x in 0..width {
@@ -203,12 +220,17 @@ impl Level {
 
                 let rgb_color = (r << 16) | (g << 8) | b;
 
-                println!("Pixel ({}, {}): color = {:06x}", x, y, rgb_color);
+                if !found_color.contains(&color) {
+                    found_color.push(color);
+                    println!("Found new color: {:06x}", rgb_color);
+                }
 
                 //COLOR-TO-TILE
                 let (tile_type, variant) = match rgb_color {
                     0x11feafd1 => (TileType::Grass, 0),
                     0x29d654ab => (TileType::Road, 0),
+                    0xbbf5cb3e => (TileType::Road, 1),
+                    0x7e91ffe0 => (TileType::Building, 0),
                     _ => (TileType::Empty, 0),
                 };
 
@@ -265,13 +287,20 @@ impl Level {
     }
 }
 
-
+#[derive(PartialEq)]
+enum GameState {
+    Playing,
+    GameOverWin,
+    GameOverLose,
+}
 
 struct Game {
     player: Player,
     pickables: Vec<PickableObject>,
     level: Level,
     camera: Camera2D,
+    time_remaining: f32,
+    game_state: GameState,
 }
 
 impl Game {
@@ -281,25 +310,67 @@ impl Game {
             pickables: Vec::new(),
             level: Level::new(rl, thread, "assets/level.png", "assets/tileset.png"),
             camera: Camera2D {
-                target: Vector2::new(0.0, 0.0),
+                target: Vector2::new(SCREEN_W as f32 / 2.0, SCREEN_H as f32 / 2.0),
                 offset: Vector2::new(SCREEN_W as f32 / 2.0, SCREEN_H as f32 / 2.0),
                 rotation: 0.0,
                 zoom: 2.0,
-            }
-        };
+            },
+            time_remaining: 120.0,
+            game_state: GameState::Playing,
+        }; 
 
+        
         game.spawn_pickables(rl, thread);
 
         game
     }
 
     fn update(&mut self, rl: &RaylibHandle) {
+        if self.game_state != GameState::Playing {
+            return; //Freeze upon GameOver
+        }
+
         self.player.update(&rl);
 
-        self.camera.target = Vector2::new(
+        let target = Vector2::new(
             self.player.hitbox.x + self.player.hitbox.width / 2.0,
             self.player.hitbox.y + self.player.hitbox.height / 2.0
         );
+
+        self.camera.target.x += (target.x - self.camera.target.x) * 0.1;
+        self.camera.target.y += (target.y - self.camera.target.y) * 0.1;
+
+        let half_view_x = (SCREEN_W as f32 / 2.0) / self.camera.zoom;
+        let half_view_y = (SCREEN_H as f32 / 2.0) / self.camera.zoom;
+
+        self.camera.target.x = self.camera.target.x.clamp(
+            half_view_x,
+            self.level.lv_width - half_view_x
+        );
+        self.camera.target.y = self.camera.target.y.clamp(
+            half_view_y,
+            self.level.lv_height - half_view_y
+        );
+        // 1. Update Timer
+        self.time_remaining -= rl.get_frame_time();
+        if self.time_remaining <= 0.0 {
+            self.time_remaining = 0.0;
+            self.game_state = GameState::GameOverLose;
+        }
+
+        // 2. Check Pickable Collection (Win Condition)
+        let all_collected = self.pickables.iter().all(|p| p.is_collected);
+        if all_collected {
+            self.game_state = GameState::GameOverWin;
+        }
+
+        // 3. Check collisions to mark pickables as collected
+        for pickable in &mut self.pickables {
+            if !pickable.is_collected && pickable.hitbox.check_collision_recs(&self.player.hitbox) {
+                pickable.is_collected = true;
+                // Optional: Play a sound here
+            }
+        }
     }
 
     fn draw(&self, d: &mut RaylibDrawHandle) {
@@ -329,6 +400,42 @@ impl Game {
         }
 
         //TODO: Draw UI here
+        // A) Draw Timer (top-left)
+        let timer_text = format!("Time: {:.1}", self.time_remaining);
+        let timer_color = if self.time_remaining < 10.0 { Color::RED } else { Color::WHITE };
+        d.draw_text(&timer_text, 20, 20, 30, timer_color);
+
+        // B) Draw Stamina Bar (top-center)
+        let bar_width = 200;
+        let bar_height = 20;
+        let bar_x = SCREEN_W / 2 - bar_width / 2;
+        let bar_y = 20;
+        let fill_width = (self.player.stamina / PLAYER_STAMINA_MAX * bar_width as f32) as i32;
+
+        // Bar background
+        d.draw_rectangle(bar_x, bar_y, bar_width, bar_height, Color::DARKGRAY);
+        // Bar fill
+        let fill_color = if self.player.is_running { Color::RED } else { Color::GREEN };
+        d.draw_rectangle(bar_x, bar_y, fill_width, bar_height, fill_color);
+        // Bar outline
+        d.draw_rectangle_lines(bar_x, bar_y, bar_width, bar_height, Color::WHITE);
+        
+        // C) Draw Game Over Text (center screen)
+        match self.game_state {
+            GameState::GameOverWin => {
+                d.draw_text("YOU WIN!", SCREEN_W/2 - 100, SCREEN_H/2 - 20, 50, Color::GREEN);
+                d.draw_text("All items collected!", SCREEN_W/2 - 150, SCREEN_H/2 + 40, 30, Color::WHITE);
+            },
+            GameState::GameOverLose => {
+                d.draw_text("GAME OVER", SCREEN_W/2 - 150, SCREEN_H/2 - 20, 50, Color::RED);
+                d.draw_text("Time's up!", SCREEN_W/2 - 80, SCREEN_H/2 + 40, 30, Color::WHITE);
+            },
+            _ => {} // Playing state, draw nothing extra
+        }
+
+        // Optional: Draw remaining pickables count
+        let remaining = self.pickables.iter().filter(|p| !p.is_collected).count();
+        d.draw_text(&format!("Items: {}", remaining), SCREEN_W - 150, 20, 30, Color::WHITE);
     }
 
     fn spawn_pickables(
@@ -351,6 +458,9 @@ impl Game {
                 i
             ));
         }
+
+        println!("Level is ({}, {}) pixels wide and tall", self.level.lv_width, self.level.lv_height);
+
     }
 }
 

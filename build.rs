@@ -6,7 +6,7 @@ fn main() {
     let out_dir = env::var("OUT_DIR").unwrap();
     let mut dest_path = Path::new(&out_dir).to_path_buf();
 
-    for _ in 0..4 {
+    for _ in 0..3 {
         dest_path.pop();
     }
 
