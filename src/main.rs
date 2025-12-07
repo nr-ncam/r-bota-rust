@@ -1,294 +1,35 @@
+mod player;
+mod level;
+mod trait_drawable;
+mod pickable;
+
+
+
 use raylib::prelude::*;
 use raylib::consts::KeyboardKey::*;
 use rand::seq::SliceRandom;
 
+use player::Player;
+use player::PLAYER_STAMINA_MAX;
+
+use level::Level;
+use level::LEVEL_TIME;
+use level::Tile;
+use level::TileType;
+
+use trait_drawable::Drawable;
+
+use pickable::PickableObject;
+use pickable::TOTAL_PICKABLES;
 
 
-//Ye Great block of constants
 
 //Window data
 const SCREEN_W: i32 = 800;
 const SCREEN_H: i32 = 600;
 const WINDOW_TITLE: &str = "R*bota";
 
-//Player constants
-const PLAYER_SPEED_WALK: f32 = 72.0;
-const PLAYER_SPEED_RUN: f32 = 144.0;
-const PLAYER_STAMINA_MAX: f32 = 100.0;
-const PLAYER_STAMINA_DRAIN: f32 = 30.0;
-const PLAYER_STAMINA_REGEN: f32 = 20.0;
 
-//Pickable constants
-const TOTAL_PICKABLES: i32 = 4;
-
-//Level constants
-const TILE_SIZE: i32 = 16;
-const LEVEL_TIME: f32 = 60.0;
-
-
-
-trait Drawable {
-    fn get_y(&self) -> f32;
-    fn draw(&self, d: &mut RaylibDrawHandle);
-}
-
-
-
-struct Player {
-    hitbox: Rectangle,
-    velocity: Vector2,
-    stamina: f32,
-    is_running: bool
-}
-
-impl Player {
-    fn new() -> Self {
-        Player {
-            hitbox: Rectangle {
-                x:(SCREEN_W / 2) as f32, 
-                y:(SCREEN_H / 2) as f32, 
-                width:16.0, 
-                height:16.0
-            },
-            velocity: Vector2::zero(),
-            stamina: PLAYER_STAMINA_MAX,
-            is_running: false
-        }
-    }
-
-    fn update(&mut self, rl: &RaylibHandle) {
-        self.velocity = Vector2::zero();
-
-        let mut input_vec = Vector2::zero();
-        if rl.is_key_down(KeyboardKey::KEY_W) { input_vec.y -= 1.0; }
-        if rl.is_key_down(KeyboardKey::KEY_S) { input_vec.y += 1.0; }
-        if rl.is_key_down(KeyboardKey::KEY_A) { input_vec.x -= 1.0; }
-        if rl.is_key_down(KeyboardKey::KEY_D) { input_vec.x += 1.0; }
-
-        if input_vec.length() > 0.0 {
-            input_vec.normalize();
-        }
-
-        let wants_to_run = rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT);
-        let can_run = wants_to_run && self.stamina > 0.0;
-
-        let speed = if can_run {
-            self.is_running = true;
-            PLAYER_SPEED_RUN
-        } else {
-            self.is_running = false;
-            PLAYER_SPEED_WALK
-        };
-
-        self.velocity = input_vec * speed;
-
-        if can_run {
-            self.stamina -= PLAYER_STAMINA_DRAIN * rl.get_frame_time();
-            if self.stamina < 0.0 { self.stamina = 0.0; }
-        } else if !self.is_running {
-            self.stamina += PLAYER_STAMINA_REGEN * rl.get_frame_time();
-            if self.stamina > PLAYER_STAMINA_MAX { self.stamina = PLAYER_STAMINA_MAX; }
-        }
-
-        self.hitbox.x += self.velocity.x * rl.get_frame_time();
-        self.hitbox.y += self.velocity.y * rl.get_frame_time();
-    }
-}
-
-impl Drawable for Player {
-    fn get_y(&self) -> f32 {
-        self.hitbox.y + 8.0
-    }
-
-    fn draw(&self, d: &mut RaylibDrawHandle) {
-        //TODO: Replace with an actual sprite draw
-        //preferably with animations and stuff
-        d.draw_rectangle_rec(self.hitbox, Color::WHITE);
-    }
-}
-
-
-
-struct PickableObject {
-    hitbox: Rectangle,
-    draw_data: (Texture2D, Rectangle),
-    is_collected: bool
-}
-
-impl PickableObject {
-    fn new(rl: &mut RaylibHandle, thread:&RaylibThread, start_pos: Vector2, sprite_offset: i32) -> Self {
-        let tex = rl.load_texture(&thread, "assets/pickables8.png")
-            .expect("Could not load spritesheet!");
-
-        PickableObject {
-            hitbox: Rectangle{x:start_pos.x, y:start_pos.y, width:8.0, height:8.0},
-            draw_data: (
-                tex, 
-                Rectangle { x: 8.0*sprite_offset as f32, y: 0.0, width: 8.0, height: 8.0 }
-            ),
-            is_collected: false
-        }
-    }
-}
-
-impl Drawable for PickableObject {
-    fn get_y(&self) -> f32 {
-        self.hitbox.y
-    }
-
-    fn draw(&self, d: &mut RaylibDrawHandle) {
-        //Do not draw if collected!1
-        if self.is_collected { return; }
-
-        d.draw_texture_pro(
-            &self.draw_data.0,
-            self.draw_data.1,
-            self.hitbox,
-            Vector2::zero(),
-            0.0,
-            Color::WHITE
-        );
-    }
-}
-
-
-
-//LEVEL DATA THAT ISNT CONSTANTS GOES HERE
-#[derive(Clone, Copy, PartialEq)]
-enum TileType {
-    Empty,
-    Grass,
-    Road,
-    Building
-}
-
-#[derive(PartialEq)]
-struct Tile {
-    rect: Rectangle,
-    tile_type: TileType,
-    variant: u8
-}
-
-struct Level {
-    tiles: Vec<Tile>,
-    tileset_texture: Texture2D,
-    lv_width: f32,
-    lv_height: f32
-}
-
-impl Level {
-    fn new(
-        rl: &mut RaylibHandle, 
-        thread: &RaylibThread,
-        level_img_path: &str, 
-        tileset_path: &str
-    ) -> Self 
-    {
-        let tileset_texture = rl.load_texture(thread, tileset_path)
-            .expect(&format!("Failed to load tileset: {}", tileset_path));
-
-        let tiles = Self::parse_level_image(level_img_path);
-
-        let mut lv_img = Image::load_image(level_img_path)
-            .expect("Cant load level image to check for size");
-
-        Level { 
-            tiles, 
-            tileset_texture, 
-            lv_width: lv_img.width() as f32 * TILE_SIZE as f32, 
-            lv_height: lv_img.height() as f32 * TILE_SIZE as f32,
-        }
-
-       
-    }
-
-    fn parse_level_image(image_path: &str) -> Vec<Tile> {
-        let mut img = Image::load_image(image_path)
-            .expect("Failed to load level image");
-
-        let width = img.width() as usize;
-        let height = img.height() as usize;
-        let mut tiles = Vec::new();
-
-        let mut found_color:Vec<Color> = Vec::new();
-
-        for y in 0..height {
-            for x in 0..width {
-                //Get the color of a pixel
-                let color = img.get_color(x as i32, y as i32);
-
-                let r = (color.r as f32 * 255.0) as u32;
-                let g = (color.g as f32 * 255.0) as u32;
-                let b = (color.b as f32 * 255.0) as u32;
-
-                let rgb_color = (r << 16) | (g << 8) | b;
-
-                if !found_color.contains(&color) {
-                    found_color.push(color);
-                    println!("Found new color: {:06x}", rgb_color);
-                }
-
-                //COLOR-TO-TILE
-                let (tile_type, variant) = match rgb_color {
-                    0x11feafd1 => (TileType::Grass, 0),
-                    0x29d654ab => (TileType::Road, 0),
-                    0xbbf5cb3e => (TileType::Road, 1),
-                    0x7e91ffe0 => (TileType::Building, 0),
-                    _ => (TileType::Empty, 0),
-                };
-
-                if tile_type != TileType::Empty {
-                    tiles.push(Tile {
-                        rect: Rectangle::new(
-                            (x as i32 * TILE_SIZE) as f32,
-                            (y as i32 * TILE_SIZE) as f32,
-                            TILE_SIZE as f32,
-                            TILE_SIZE as f32
-                        ),
-                        tile_type,
-                        variant
-                    });
-                }
-            }
-        }
-
-        println!("Level parser: Loaded {} tiles from image", tiles.len());
-        tiles
-    }
-
-    fn draw(&self, d: &mut RaylibDrawHandle) {
-        for tile in &self.tiles {
-            let src_rect = self.tile_to_source_rect(tile);
-
-            d.draw_texture_pro(
-                &self.tileset_texture,
-                src_rect,
-                tile.rect,
-                Vector2::zero(),
-                0.0,
-                Color::WHITE
-            );
-        }
-    }
-
-    fn tile_to_source_rect(&self, tile: &Tile) -> Rectangle {
-        let (row, col) = match tile.tile_type {
-            TileType::Grass => (1, tile.variant as i32),
-            TileType::Road => (2, tile.variant as i32),
-            TileType::Building => (3, tile.variant as i32),
-            TileType::Empty => {
-                return Rectangle::new(0.0, 0.0, 0.0, 0.0);
-            }
-        };
-
-        Rectangle::new(
-            col as f32 * TILE_SIZE as f32,
-            row as f32 * TILE_SIZE as f32,
-            TILE_SIZE as f32,
-            TILE_SIZE as f32
-        )
-    }
-}
 
 #[derive(PartialEq)]
 enum GameState {
@@ -336,8 +77,8 @@ impl Game {
         self.player.update(&rl);
 
         let target = Vector2::new(
-            self.player.hitbox.x + self.player.hitbox.width / 2.0,
-            self.player.hitbox.y + self.player.hitbox.height / 2.0
+            self.player.get_hitbox().x + self.player.get_hitbox().width / 2.0,
+            self.player.get_hitbox().y + self.player.get_hitbox().height / 2.0
         );
 
         self.camera.target.x += (target.x - self.camera.target.x) * 0.1;
@@ -369,7 +110,7 @@ impl Game {
 
         // 3. Check collisions to mark pickables as collected
         for pickable in &mut self.pickables {
-            if !pickable.is_collected && pickable.hitbox.check_collision_recs(&self.player.hitbox) {
+            if !pickable.is_collected && pickable.hitbox.check_collision_recs(&self.player.get_hitbox()) {
                 pickable.is_collected = true;
                 // Optional: Play a sound here
             }
