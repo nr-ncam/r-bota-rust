@@ -1,6 +1,12 @@
+mod world;
+mod worldgen;
+
 use raylib::prelude::*;
 use raylib::consts::KeyboardKey::*;
 use rand::seq::SliceRandom;
+
+use crate::world::*;
+use crate::worldgen::*;
 
 
 
@@ -482,6 +488,7 @@ impl Game {
 
 //MAIN GAME LOOP
 fn main() {
+    /*
     let (mut rl, thread) = raylib::init()
         .size(SCREEN_W, SCREEN_H)
         .title(WINDOW_TITLE)
@@ -495,4 +502,8 @@ fn main() {
         d.clear_background(Color::BLACK);
         game.draw(&mut d);
     }
+    */
+
+    let world: World = generate_world(8675309, WorldType::Default);
+    world.print_to_console();
 }
